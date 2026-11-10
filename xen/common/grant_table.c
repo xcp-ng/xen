@@ -38,6 +38,7 @@
 #include <xen/iommu.h>
 #include <xen/paging.h>
 #include <xen/keyhandler.h>
+#include <xen/prefetch.h>
 #include <xen/radix-tree.h>
 #include <xen/vmap.h>
 #include <xen/nospec.h>
@@ -3132,6 +3133,33 @@ static int gnttab_copy_one(const struct gnttab_copy *op,
 }
 
 /*
+ * Optionally prefetch the source bytes of grant-copy ops whose source is a
+ * local frame of the calling PV domain (e.g. netback RX: dom0 pages the NIC
+ * DMA'd into, cold in cache).  Runtime: xl set-parameters gcopy_prefetch=1
+ * (0 = off, default).
+ */
+static unsigned int __read_mostly gcopy_prefetch;
+integer_runtime_param("gcopy_prefetch", gcopy_prefetch);
+
+static void gcopy_prefetch_src(const struct gnttab_copy *op)
+{
+    unsigned long mfn;
+    const char *va;
+    unsigned int o;
+
+    if ( (op->flags & GNTCOPY_source_gref) || op->source.domid != DOMID_SELF ||
+         !is_pv_domain(current->domain) || op->len == 0 ||
+         op->source.offset + op->len > PAGE_SIZE )
+        return;
+    mfn = op->source.u.gmfn;
+    if ( !mfn_valid(_mfn(mfn)) || !arch_mfns_in_directmap(mfn, 1) )
+        return;
+    va = (const char *)mfn_to_virt(mfn) + op->source.offset;
+    for ( o = 0; o < op->len; o += 64 )
+        prefetch(va + o);
+}
+
+/*
  * gnttab_copy(), other than the various other helpers of
  * do_grant_table_op(), returns (besides possible error indicators)
  * "count - i" rather than "i" to ensure that even if no progress
@@ -3160,6 +3188,16 @@ static long gnttab_copy(
         {
             rc = -EFAULT;
             break;
+        }
+
+        if ( gcopy_prefetch )
+        {
+            struct gnttab_copy nop;
+
+            if ( i == 0 )
+                gcopy_prefetch_src(&op);
+            if ( i + 1 < count && !__copy_from_guest_offset(&nop, uop, 1, 1) )
+                gcopy_prefetch_src(&nop);
         }
 
         rc = gnttab_copy_one(&op, &dest, &src);
