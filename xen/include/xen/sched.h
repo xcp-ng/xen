@@ -225,6 +225,10 @@ struct vcpu
     bool             is_urgent;
     /* VCPU must context_switch without scheduling unit. */
     bool             force_context_switch;
+    /* Adaptive halt polling (KVM-style), see sched/core.c */
+    unsigned int     hp_win_ns;
+    bool             hp_pending;
+    s_time_t         hp_t0;
     /* Require shutdown to be deferred for some asynchronous operation? */
     bool             defer_shutdown;
     /* VCPU is paused following shutdown request (d->is_shutting_down)? */

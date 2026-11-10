@@ -18,6 +18,7 @@
 #include <xen/lib.h>
 #include <xen/param.h>
 #include <xen/sched.h>
+#include <xen/keyhandler.h>
 #include <xen/domain.h>
 #include <xen/delay.h>
 #include <xen/event.h>
@@ -1103,11 +1104,19 @@ void vcpu_sleep_sync(struct vcpu *v)
     sync_vcpu_execstate(v);
 }
 
+static void halt_poll_adjust(struct vcpu *v, s_time_t halt_ns);
+
 void vcpu_wake(struct vcpu *v)
 {
     unsigned long flags;
     spinlock_t *lock;
     struct sched_unit *unit = v->sched_unit;
+
+    if ( v->hp_pending )
+    {
+        v->hp_pending = false;
+        halt_poll_adjust(v, NOW() - v->hp_t0);
+    }
 
     TRACE_2D(TRC_SCHED_WAKE, v->domain->domain_id, v->vcpu_id);
 
@@ -1552,9 +1561,158 @@ static int vcpu_set_soft_affinity(struct vcpu *v, const cpumask_t *affinity)
 }
 
 /* Block the currently-executing domain until a pertinent event occurs. */
+/*
+ * Halt polling. Before blocking, spin for up to halt_poll_us
+ * microseconds waiting for an event for this vCPU, so that a wake-up that
+ * arrives shortly after the halt does not pay deschedule + idle + wake +
+ * reschedule. Any pending softirq (timer, schedule, ...) ends the poll so
+ * nothing else on this pCPU is delayed by more than one softirq check.
+ * Runtime tunable: xl set-parameters halt_poll_us=N (0 = off, default).
+ */
+static unsigned int __read_mostly halt_poll_us;
+integer_runtime_param("halt_poll_us", halt_poll_us);
+static unsigned long halt_poll_hits, halt_poll_misses, halt_poll_softirq;
+static unsigned int __read_mostly halt_poll_dom0_only;
+integer_runtime_param("halt_poll_dom0_only", halt_poll_dom0_only);
+
+/*
+ * halt_poll_adaptive=1 (KVM algorithm): each vCPU polls for hp_win_ns, which
+ * grows (start 10 us, x2, cap halt_poll_us) when a halt was shorter than the cap
+ * but longer than the window, and resets to 0 when a halt exceeds the cap.
+ * halt_poll_adaptive=0: fixed window halt_poll_us.
+ */
+static unsigned int __read_mostly halt_poll_adaptive;
+/* 1 (default): never poll, and stop polling, while another vCPU waits on this
+ * pCPU's credit runqueue (KVM's single_task_running() rule). */
+static unsigned int __read_mostly halt_poll_yield = 1;
+integer_runtime_param("halt_poll_yield", halt_poll_yield);
+static unsigned long halt_poll_yielded;
+bool csched_runq_waiters_hint(unsigned int cpu);
+
+/* 1: never poll while an SMT sibling of this pCPU runs a non-idle unit
+ * (spinning was measured to cost a CPU-bound sibling 15-22 %). */
+static unsigned int __read_mostly halt_poll_smt;
+integer_runtime_param("halt_poll_smt", halt_poll_smt);
+static unsigned long halt_poll_smtskip;
+
+static bool halt_poll_sibling_busy(void)
+{
+    unsigned int cpu = smp_processor_id(), s;
+
+    if ( !halt_poll_smt )
+        return false;
+    for_each_cpu ( s, per_cpu(cpu_sibling_mask, cpu) )
+    {
+        const struct sched_resource *sr = get_sched_res(s);
+
+        if ( s != cpu && sr && !is_idle_unit(ACCESS_ONCE(sr->curr)) )
+            return true;
+    }
+    return false;
+}
+
+static bool halt_poll_others_waiting(void)
+{
+    unsigned int cpu = smp_processor_id();
+
+    return halt_poll_yield &&
+           get_sched_res(cpu)->scheduler->sched_id == XEN_SCHEDULER_CREDIT &&
+           csched_runq_waiters_hint(cpu);
+}
+integer_runtime_param("halt_poll_adaptive", halt_poll_adaptive);
+static unsigned long halt_poll_grow, halt_poll_shrink;
+
+static void halt_poll_adjust(struct vcpu *v, s_time_t halt_ns)
+{
+    s_time_t max = MICROSECS(ACCESS_ONCE(halt_poll_us));
+
+    if ( !halt_poll_adaptive )
+        return;
+    if ( halt_ns <= v->hp_win_ns )
+        return;                                   /* poll caught it */
+    if ( halt_ns > max )
+    {
+        if ( v->hp_win_ns )
+        {
+            v->hp_win_ns = 0;                     /* long halt: stop polling */
+            halt_poll_shrink++;
+        }
+    }
+    else if ( v->hp_win_ns < max )
+    {
+        v->hp_win_ns = v->hp_win_ns ? min_t(s_time_t, 2 * (s_time_t)v->hp_win_ns, max)
+                                    : MICROSECS(10);
+        halt_poll_grow++;
+    }
+}
+
+static bool vcpu_halt_poll(struct vcpu *v)
+{
+    s_time_t t0, deadline;
+    unsigned int us = ACCESS_ONCE(halt_poll_us);
+    s_time_t win;
+
+    v->hp_pending = false;
+    if ( !us || (halt_poll_dom0_only == 1 && !is_hardware_domain(v->domain)) ||
+         (halt_poll_dom0_only == 2 && is_hardware_domain(v->domain)) )
+        return false;
+
+    t0 = NOW();
+    win = halt_poll_adaptive ? v->hp_win_ns : MICROSECS(us);
+    deadline = t0 + win;
+    while ( NOW() < deadline )
+    {
+        if ( halt_poll_others_waiting() )
+        {
+            halt_poll_yielded++;
+            break;
+        }
+        if ( halt_poll_sibling_busy() )
+        {
+            halt_poll_smtskip++;
+            break;
+        }
+        if ( local_events_need_delivery() )
+        {
+            halt_poll_hits++;
+            halt_poll_adjust(v, NOW() - t0);
+            return true;
+        }
+        if ( softirq_pending(smp_processor_id()) )
+        {
+            halt_poll_softirq++;
+            break;
+        }
+        cpu_relax();
+    }
+    if ( win )
+        halt_poll_misses++;
+    v->hp_t0 = t0;
+    v->hp_pending = true;                         /* measured at wake-up */
+    return false;
+}
+
+static void cf_check dump_halt_poll(unsigned char key)
+{
+    printk("halt_poll: us=%u adaptive=%u yield=%u smt=%u dom0_only=%u hits=%lu misses=%lu softirq=%lu yielded=%lu smtskip=%lu grow=%lu shrink=%lu\n",
+           halt_poll_us, halt_poll_adaptive, halt_poll_yield, halt_poll_smt, halt_poll_dom0_only,
+           halt_poll_hits, halt_poll_misses, halt_poll_softirq, halt_poll_yielded,
+           halt_poll_smtskip, halt_poll_grow, halt_poll_shrink);
+}
+
+static int __init cf_check halt_poll_keyhandler_init(void)
+{
+    register_keyhandler('Y', dump_halt_poll, "dump halt-poll counters", 0);
+    return 0;
+}
+__initcall(halt_poll_keyhandler_init);
+
 void vcpu_block(void)
 {
     struct vcpu *v = current;
+
+    if ( vcpu_halt_poll(v) )
+        return;
 
     set_bit(_VPF_blocked, &v->pause_flags);
 

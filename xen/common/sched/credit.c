@@ -263,6 +263,24 @@ static inline bool is_runq_idle(unsigned int cpu)
            is_idle_unit(__runq_elem(RUNQ(cpu)->next)->unit);
 }
 
+/* Halt polling: lock-free hint, true if another unit is waiting on
+ * cpu's runq (the credit runq always holds the idle unit when it is not
+ * running, so "only the idle unit at the head" means no waiters). Racy by
+ * design: used only to decide whether spinning would delay someone.
+ */
+bool csched_runq_waiters_hint(unsigned int cpu)
+{
+    const struct csched_pcpu *spc = CSCHED_PCPU(cpu);
+    const struct list_head *next;
+
+    if ( !spc )
+        return false;
+    next = ACCESS_ONCE(spc->runq.next);
+    if ( next == &spc->runq )
+        return false;
+    return !is_idle_unit(__runq_elem((struct list_head *)next)->unit);
+}
+
 static inline void
 inc_nr_runnable(unsigned int cpu)
 {
