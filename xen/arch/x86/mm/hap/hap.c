@@ -95,9 +95,9 @@ int hap_track_dirty_vram(struct domain *d,
 
             paging_unlock(d);
 
-            domain_pause(d);
+            domain_pause_ext(d, DOMAIN_PAUSE_SYNC);
             p2m_enable_hardware_log_dirty(d);
-            domain_unpause(d);
+            domain_unpause_ext(d, DOMAIN_PAUSE_SYNC);
 
             if ( oend > ostart )
                 p2m_change_type_range(d, ostart, oend,
@@ -118,7 +118,7 @@ int hap_track_dirty_vram(struct domain *d,
         {
             paging_unlock(d);
 
-            domain_pause(d);
+            domain_pause_ext(d, DOMAIN_PAUSE_SYNC);
 
             /* Flush dirty GFNs potentially cached by hardware. */
             p2m_flush_hardware_cached_dirty(d);
@@ -126,7 +126,7 @@ int hap_track_dirty_vram(struct domain *d,
             /* get the bitmap */
             p2m_log_dirty_range(d, begin_pfn, nr_frames, dirty_bitmap);
 
-            domain_unpause(d);
+            domain_unpause_ext(d, DOMAIN_PAUSE_SYNC);
         }
 
         rc = -EFAULT;
