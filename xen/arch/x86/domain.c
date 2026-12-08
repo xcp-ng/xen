@@ -998,28 +998,26 @@ void arch_domain_destroy(struct domain *d)
 
 void arch_domain_shutdown(struct domain *d)
 {
-    if ( is_viridian_domain(d) )
-        viridian_time_domain_freeze(d);
 }
 
 void arch_domain_pause(struct domain *d)
 {
-    if ( is_viridian_domain(d) )
-        viridian_time_domain_freeze(d);
 }
 
 void arch_domain_unpause(struct domain *d)
 {
-    if ( is_viridian_domain(d) )
-        viridian_time_domain_thaw(d);
 }
 
 void arch_domain_freeze_time(struct domain *d)
 {
+    if ( is_viridian_domain(d) )
+        viridian_time_domain_freeze(d);
 }
 
 void arch_domain_thaw_time(struct domain *d)
 {
+    if ( is_viridian_domain(d) )
+        viridian_time_domain_thaw(d);
 }
 
 #ifdef CONFIG_HAS_SOFT_RESET
