@@ -959,6 +959,8 @@ struct domain *domain_create(domid_t domid,
     spin_lock_init(&d->shutdown_lock);
     d->shutdown_code = SHUTDOWN_CODE_INVALID;
 
+    rspin_lock_init_prof(d, time_state_lock);
+
     rwlock_init(&d->vnuma_rwlock);
 
 #ifdef CONFIG_HAS_PCI
@@ -1384,6 +1386,36 @@ static inline bool want_hwdom_shutdown(uint8_t reason)
            reason != SHUTDOWN_suspend;
 }
 
+/*
+ * Guest-visible time is frozen while the domain is paused or shutting down,
+ * and runs otherwise.
+ *
+ * This must be called whenever its inputs may have changed the result.
+ *
+ * Do not call with shutdown_lock held as thawing can crash the domain.
+ */
+static void domain_update_time_state(struct domain *d)
+{
+    rspin_lock(&d->time_state_lock);
+
+    for ( ; ; )
+    {
+        bool run = !atomic_read(&d->pause_count) && !domain_shutting_down(d);
+
+        if ( run == d->time_running )
+            break;
+
+        if ( run )
+            arch_domain_thaw_time(d);
+        else
+            arch_domain_freeze_time(d);
+
+        d->time_running = run;
+    }
+
+    rspin_unlock(&d->time_state_lock);
+}
+
 int domain_shutdown(struct domain *d, u8 reason)
 {
     struct vcpu *v;
@@ -1427,6 +1459,8 @@ int domain_shutdown(struct domain *d, u8 reason)
     __domain_finalise_shutdown(d);
 
     spin_unlock(&d->shutdown_lock);
+
+    domain_update_time_state(d);
 
     return 0;
 }
@@ -1640,6 +1674,9 @@ static void _domain_pause(struct domain *d, bool sync)
             vcpu_wait_sleep(v);
 
     arch_domain_pause(d);
+
+    /* Freeze guest time once the vCPUs have stopped. */
+    domain_update_time_state(d);
 }
 
 void domain_pause(struct domain *d)
@@ -1660,8 +1697,13 @@ void domain_unpause(struct domain *d)
     arch_domain_unpause(d);
 
     if ( atomic_dec_and_test(&d->pause_count) )
+    {
+        /* Thaw guest time before the vCPUs can run again. */
+        domain_update_time_state(d);
+
         for_each_vcpu( d, v )
             vcpu_wake(v);
+    }
 }
 
 static int _domain_pause_by_systemcontroller(struct domain *d, bool sync)

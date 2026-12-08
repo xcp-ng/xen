@@ -1014,6 +1014,14 @@ void arch_domain_unpause(struct domain *d)
         viridian_time_domain_thaw(d);
 }
 
+void arch_domain_freeze_time(struct domain *d)
+{
+}
+
+void arch_domain_thaw_time(struct domain *d)
+{
+}
+
 #ifdef CONFIG_HAS_SOFT_RESET
 int arch_domain_soft_reset(struct domain *d)
 {

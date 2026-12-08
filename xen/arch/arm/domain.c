@@ -848,6 +848,14 @@ void arch_domain_unpause(struct domain *d)
 {
 }
 
+void arch_domain_freeze_time(struct domain *d)
+{
+}
+
+void arch_domain_thaw_time(struct domain *d)
+{
+}
+
 void arch_domain_creation_finished(struct domain *d)
 {
     p2m_domain_creation_finished(d);

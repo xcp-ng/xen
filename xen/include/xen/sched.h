@@ -569,6 +569,10 @@ struct domain
 #define SHUTDOWN_CODE_INVALID ~0u
     unsigned int     shutdown_code;
 
+    /* Guest-visible time state.  See domain_update_time_state(). */
+    rspinlock_t      time_state_lock;
+    bool             time_running;     /* Time is running. */
+
     /* If this is not 0, send suspend notification here instead of
      * raising DOM_EXC */
     evtchn_port_t    suspend_evtchn;

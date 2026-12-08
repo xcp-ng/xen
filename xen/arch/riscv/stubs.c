@@ -121,6 +121,16 @@ void arch_domain_unpause(struct domain *d)
     BUG_ON("unimplemented");
 }
 
+void arch_domain_freeze_time(struct domain *d)
+{
+    BUG_ON("unimplemented");
+}
+
+void arch_domain_thaw_time(struct domain *d)
+{
+    BUG_ON("unimplemented");
+}
+
 void arch_domain_creation_finished(struct domain *d)
 {
     BUG_ON("unimplemented");

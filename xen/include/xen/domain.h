@@ -115,6 +115,10 @@ void arch_domain_shutdown(struct domain *d);
 void arch_domain_pause(struct domain *d);
 void arch_domain_unpause(struct domain *d);
 
+/* Stop / restart guest-visible time.  See domain_update_time_state(). */
+void arch_domain_freeze_time(struct domain *d);
+void arch_domain_thaw_time(struct domain *d);
+
 int arch_domain_soft_reset(struct domain *d);
 
 void arch_domain_creation_finished(struct domain *d);
