@@ -1456,8 +1456,6 @@ int domain_shutdown(struct domain *d, u8 reason)
         v->paused_for_shutdown = 1;
     }
 
-    arch_domain_shutdown(d);
-
     __domain_finalise_shutdown(d);
 
     spin_unlock(&d->shutdown_lock);
@@ -1678,8 +1676,6 @@ static void _domain_pause(struct domain *d, unsigned int flags)
         for_each_vcpu ( d, v )
             vcpu_wait_sleep(v);
 
-    arch_domain_pause(d);
-
     /* Freeze guest time once the vCPUs have stopped. */
     if ( freeze_time )
         domain_update_time_state(d);
@@ -1698,8 +1694,6 @@ void domain_unpause_ext(struct domain *d, unsigned int flags)
     struct vcpu *v;
 
     ASSERT(!(flags & ~(DOMAIN_PAUSE_SYNC | DOMAIN_PAUSE_FREEZE_TIME)));
-
-    arch_domain_unpause(d);
 
     if ( flags & DOMAIN_PAUSE_FREEZE_TIME )
     {

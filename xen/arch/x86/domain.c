@@ -996,18 +996,6 @@ void arch_domain_destroy(struct domain *d)
     psr_domain_free(d);
 }
 
-void arch_domain_shutdown(struct domain *d)
-{
-}
-
-void arch_domain_pause(struct domain *d)
-{
-}
-
-void arch_domain_unpause(struct domain *d)
-{
-}
-
 void arch_domain_freeze_time(struct domain *d)
 {
     if ( is_viridian_domain(d) )

@@ -106,21 +106,6 @@ int arch_domain_teardown(struct domain *d)
     BUG_ON("unimplemented");
 }
 
-void arch_domain_shutdown(struct domain *d)
-{
-    BUG_ON("unimplemented");
-}
-
-void arch_domain_pause(struct domain *d)
-{
-    BUG_ON("unimplemented");
-}
-
-void arch_domain_unpause(struct domain *d)
-{
-    BUG_ON("unimplemented");
-}
-
 void arch_domain_freeze_time(struct domain *d)
 {
     BUG_ON("unimplemented");
