@@ -578,6 +578,7 @@ struct domain
     evtchn_port_t    suspend_evtchn;
 
     atomic_t         pause_count;
+    atomic_t         time_pause_count; /* Pauses which freeze guest time. */
     atomic_t         refcnt;
 
     unsigned long    vm_assist;
@@ -1082,9 +1083,31 @@ void vcpu_unpause(struct vcpu *v);
 int vcpu_pause_by_systemcontroller(struct vcpu *v);
 int vcpu_unpause_by_systemcontroller(struct vcpu *v);
 
-void domain_pause(struct domain *d);
-void domain_pause_nosync(struct domain *d);
-void domain_unpause(struct domain *d);
+/* Flags for domain_{,un}pause_ext(). */
+
+/* Wait for the vCPUs to stop before returning. */
+#define DOMAIN_PAUSE_SYNC        (1U << 0)
+/* Freeze guest time (e.g. Viridian reference time) during the pause. */
+#define DOMAIN_PAUSE_FREEZE_TIME (1U << 1)
+
+/* Each pause must be undone by an unpause with the same flags. */
+void domain_pause_ext(struct domain *d, unsigned int flags);
+void domain_unpause_ext(struct domain *d, unsigned int flags);
+
+static inline void domain_pause(struct domain *d)
+{
+    domain_pause_ext(d, DOMAIN_PAUSE_SYNC | DOMAIN_PAUSE_FREEZE_TIME);
+}
+
+static inline void domain_unpause(struct domain *d)
+{
+    domain_unpause_ext(d, DOMAIN_PAUSE_SYNC | DOMAIN_PAUSE_FREEZE_TIME);
+}
+
+static inline void domain_pause_nosync(struct domain *d)
+{
+    domain_pause_ext(d, DOMAIN_PAUSE_FREEZE_TIME);
+}
 
 int domain_pause_by_systemcontroller(struct domain *d);
 int domain_pause_by_systemcontroller_nosync(struct domain *d);

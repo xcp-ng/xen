@@ -1052,6 +1052,7 @@ struct domain *domain_create(domid_t domid,
 
     d->controller_pause_count = 1;
     atomic_inc(&d->pause_count);
+    atomic_inc(&d->time_pause_count);
 
     if ( (err = evtchn_init(d, config->max_evtchn_port)) != 0 )
         goto fail;
@@ -1387,8 +1388,8 @@ static inline bool want_hwdom_shutdown(uint8_t reason)
 }
 
 /*
- * Guest-visible time is frozen while the domain is paused or shutting down,
- * and runs otherwise.
+ * Guest-visible time is frozen while the domain is paused with
+ * DOMAIN_PAUSE_FREEZE_TIME or is shutting down, and runs otherwise.
  *
  * This must be called whenever its inputs may have changed the result.
  *
@@ -1400,7 +1401,8 @@ static void domain_update_time_state(struct domain *d)
 
     for ( ; ; )
     {
-        bool run = !atomic_read(&d->pause_count) && !domain_shutting_down(d);
+        bool run = !atomic_read(&d->time_pause_count) &&
+                   !domain_shutting_down(d);
 
         if ( run == d->time_running )
             break;
@@ -1660,50 +1662,59 @@ int vcpu_unpause_by_systemcontroller(struct vcpu *v)
     return 0;
 }
 
-static void _domain_pause(struct domain *d, bool sync)
+static void _domain_pause(struct domain *d, unsigned int flags)
 {
     struct vcpu *v;
+    bool freeze_time = flags & DOMAIN_PAUSE_FREEZE_TIME;
 
     atomic_inc(&d->pause_count);
+    if ( freeze_time )
+        atomic_inc(&d->time_pause_count);
 
     for_each_vcpu ( d, v )
         vcpu_sleep_nosync(v);
 
-    if ( sync )
+    if ( flags & DOMAIN_PAUSE_SYNC )
         for_each_vcpu ( d, v )
             vcpu_wait_sleep(v);
 
     arch_domain_pause(d);
 
     /* Freeze guest time once the vCPUs have stopped. */
-    domain_update_time_state(d);
+    if ( freeze_time )
+        domain_update_time_state(d);
 }
 
-void domain_pause(struct domain *d)
+void domain_pause_ext(struct domain *d, unsigned int flags)
 {
-    ASSERT(d != current->domain);
-    _domain_pause(d, true /* sync */);
+    ASSERT(!(flags & ~(DOMAIN_PAUSE_SYNC | DOMAIN_PAUSE_FREEZE_TIME)));
+    /* Waiting for the vCPUs to stop would deadlock on the current one. */
+    ASSERT(!(flags & DOMAIN_PAUSE_SYNC) || d != current->domain);
+    _domain_pause(d, flags);
 }
 
-void domain_pause_nosync(struct domain *d)
-{
-    _domain_pause(d, false /* nosync */);
-}
-
-void domain_unpause(struct domain *d)
+void domain_unpause_ext(struct domain *d, unsigned int flags)
 {
     struct vcpu *v;
 
+    ASSERT(!(flags & ~(DOMAIN_PAUSE_SYNC | DOMAIN_PAUSE_FREEZE_TIME)));
+
     arch_domain_unpause(d);
 
-    if ( atomic_dec_and_test(&d->pause_count) )
+    if ( flags & DOMAIN_PAUSE_FREEZE_TIME )
     {
-        /* Thaw guest time before the vCPUs can run again. */
-        domain_update_time_state(d);
+        int count = atomic_dec_return(&d->time_pause_count);
 
+        ASSERT(count >= 0);
+
+        /* Thaw guest time before the vCPUs can run again. */
+        if ( !count )
+            domain_update_time_state(d);
+    }
+
+    if ( atomic_dec_and_test(&d->pause_count) )
         for_each_vcpu( d, v )
             vcpu_wake(v);
-    }
 }
 
 static int _domain_pause_by_systemcontroller(struct domain *d, bool sync)
@@ -1725,7 +1736,8 @@ static int _domain_pause_by_systemcontroller(struct domain *d, bool sync)
         prev = cmpxchg(&d->controller_pause_count, old, new);
     } while ( prev != old );
 
-    _domain_pause(d, sync);
+    _domain_pause(d, (sync ? DOMAIN_PAUSE_SYNC : 0) |
+                     DOMAIN_PAUSE_FREEZE_TIME);
 
     return 0;
 }
