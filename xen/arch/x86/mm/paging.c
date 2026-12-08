@@ -424,7 +424,7 @@ static int paging_log_dirty_op(struct domain *d,
              (sc->mode & XEN_DOMCTL_SHADOW_LOGDIRTY_FINAL) )
             hvm_mapped_guest_frames_mark_dirty(d);
 
-        domain_pause(d);
+        domain_pause_ext(d, DOMAIN_PAUSE_SYNC);
 
         /*
          * Flush dirty GFNs potentially cached by hardware. Only need to flush
@@ -444,7 +444,7 @@ static int paging_log_dirty_op(struct domain *d,
     {
         paging_unlock(d);
         if ( !resuming )
-            domain_unpause(d);
+            domain_unpause_ext(d, DOMAIN_PAUSE_SYNC);
         return -EBUSY;
     }
 
@@ -575,13 +575,13 @@ static int paging_log_dirty_op(struct domain *d,
          * paging modes (shadow or hap).  Safe because the domain is paused. */
         d->arch.paging.log_dirty.ops->clean(d);
     }
-    domain_unpause(d);
+    domain_unpause_ext(d, DOMAIN_PAUSE_SYNC);
     return rv;
 
  out:
     d->arch.paging.preempt.dom = NULL;
     paging_unlock(d);
-    domain_unpause(d);
+    domain_unpause_ext(d, DOMAIN_PAUSE_SYNC);
 
     if ( l1 )
         unmap_domain_page(l1);
